@@ -348,7 +348,10 @@ def serve(st):
             client, _ = srv.accept()
             _handle(client, st)
         except Exception as e:
-            print("admin: request error:", e)
+            # A browser preconnect socket that never sends a request
+            # times out here (errno 116) - normal, not an error.
+            if not (isinstance(e, OSError) and e.args and e.args[0] == 116):
+                print("admin: request error:", e)
             if client is not None:
                 try:
                     client.close()

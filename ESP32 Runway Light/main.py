@@ -153,7 +153,7 @@ def _hhmm_to_min(s):
 def is_night():
     if not st.time_ok:
         return False
-    t = time.localtime(time.time() + st.cfg["tz_offset"] * 3600)
+    t = time.localtime(int(time.time() + st.cfg["tz_offset"] * 3600))
     now = t[3] * 60 + t[4]
     start = _hhmm_to_min(st.cfg["dim_start"])
     end = _hhmm_to_min(st.cfg["bright_start"])
