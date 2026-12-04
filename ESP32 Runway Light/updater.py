@@ -10,6 +10,7 @@
 # owner's button press on the admin page.
 
 import binascii
+import gc
 import os
 import uhashlib
 import ujson
@@ -85,6 +86,7 @@ def check():
     available (bool), version (repo version string), changed (list of
     board paths), error (str or None)."""
     out = {"available": False, "version": None, "changed": [], "error": None}
+    gc.collect()
     manifest, err = _manifest()
     if manifest is None:
         out["error"] = err
@@ -108,6 +110,7 @@ def _drop_new(entries):
 def apply(feed=None):
     """Download, verify and swap in every changed file.
     Returns (ok, message). The caller reboots on success."""
+    gc.collect()
     manifest, err = _manifest()
     if manifest is None:
         return (False, err)
@@ -120,6 +123,7 @@ def apply(feed=None):
     for entry in changed:
         if feed:
             feed()
+        gc.collect()
         data = _get(RAW_BASE + entry["path"])
         if data is None:
             _drop_new(changed)

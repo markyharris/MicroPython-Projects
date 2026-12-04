@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Runway Light</title>
+<link rel="icon" href="/favicon.ico">
+<style>
+body{font-family:sans-serif;background:#f3f4f6;color:#111827;margin:0;padding:16px}
+.wrap{max-width:640px;margin:0 auto}
+h1{font-size:22px;margin:4px 0}
+.sub{color:#6b7280;font-size:13px;margin-bottom:14px}
+.sec{background:#fff;border-radius:8px;padding:12px 16px;margin-bottom:14px;
+border-left:6px solid #64748b;box-shadow:0 1px 2px rgba(0,0,0,.08)}
+.sec h2{font-size:16px;margin:2px 0 10px}
+table{width:100%;border-collapse:collapse}
+td{padding:5px 4px;vertical-align:middle}
+td.k{color:#4b5563;width:42%}
+input[type=text],input[type=number]{width:110px;padding:6px}
+input[type=time]{padding:6px}
+input[type=range]{width:55%}
+select{padding:6px}
+.btn{padding:9px 20px;font-size:15px;border:0;border-radius:6px;background:#2563eb;color:#fff;cursor:pointer}
+.btn.grey{background:#6b7280}
+.btn.red{background:#b91c1c}
+.btn.green{background:#16a34a}
+.dot{display:inline-block;width:12px;height:12px;border-radius:50%;background:@@CAT_COLOR@@}
+.note{color:#6b7280;font-size:13px}
+</style></head>
+<body><div class="wrap">
+<h1><span class="dot"></span> Runway Light</h1>
+<div class="sub">Firmware @@VERSION@@ &middot; this light: @@IP@@</div>
+
+<div class="sec" style="border-left-color:#64748b"><h2>Status</h2>
+<table>
+<tr><td class="k">Airport</td><td>@@AIRPORT_NOW@@</td></tr>
+<tr><td class="k">Showing</td><td><b style="color:@@CAT_COLOR@@">@@CAT_LABEL@@</b></td></tr>
+<tr><td class="k">Weather</td><td>@@WX@@</td></tr>
+<tr><td class="k">Wind</td><td>@@WIND@@</td></tr>
+<tr><td class="k">METAR age</td><td>@@AGE@@</td></tr>
+<tr><td class="k">Last fetch</td><td>@@FETCH@@</td></tr>
+<tr><td class="k">Wi-Fi</td><td>@@SSID@@ (@@RSSI@@ dBm)</td></tr>
+<tr><td class="k">Chip temperature</td><td>@@TEMP@@</td></tr>
+<tr><td class="k">Uptime</td><td>@@UPTIME@@</td></tr>
+<tr><td class="k">Free memory</td><td>@@MEM@@</td></tr>
+</table></div>
+
+<form method="post" action="/save">
+<div class="sec" style="border-left-color:#d97706"><h2>Display</h2>
+<table>
+<tr><td class="k">Brightness</td><td><input type="range" name="brightness_pct" min="0" max="100" value="@@BRIGHTNESS@@" oninput="this.nextElementSibling.textContent=this.value+'%'"> <span>@@BRIGHTNESS@@%</span></td></tr>
+<tr><td class="k">Night brightness</td><td><input type="range" name="dim_pct" min="0" max="100" value="@@DIM@@" oninput="this.nextElementSibling.textContent=this.value+'%'"> <span>@@DIM@@%</span></td></tr>
+<tr><td class="k">Night starts</td><td><input type="time" name="dim_start" value="@@DIM_START@@"></td></tr>
+<tr><td class="k">Night ends</td><td><input type="time" name="bright_start" value="@@BRIGHT_START@@"></td></tr>
+<tr><td class="k">Data pin (GPIO)</td><td><input type="number" name="pin" min="0" max="39" value="@@PIN@@"></td></tr>
+<tr><td class="k">LED count</td><td><input type="number" name="num_leds" min="1" max="300" value="@@NUM_LEDS@@"></td></tr>
+<tr><td class="k">Color order</td><td><select name="color_order">@@ORDER_OPTS@@</select></td></tr>
+</table>
+<p class="note">Brightness is the heat control: one high-power pixel at 60% throws
+a fraction of the heat the old LED strip did at full power.</p></div>
+
+<div class="sec" style="border-left-color:#0284c7"><h2>Weather</h2>
+<table>
+<tr><td class="k">Airport</td><td><input type="text" name="airport" maxlength="5" value="@@AIRPORT@@"></td></tr>
+<tr><td class="k">Fetch every (minutes)</td><td><input type="number" name="update_interval_min" min="1" max="120" value="@@INTERVAL@@"></td></tr>
+<tr><td class="k">Max METAR age (hours)</td><td><input type="number" name="metar_max_age_hr" step="0.5" min="0.5" max="12" value="@@MAX_AGE@@"></td></tr>
+<tr><td class="k">High-wind blink at (kt)</td><td><input type="number" name="hi_wind_kt" min="0" max="150" value="@@HI_WIND@@"></td></tr>
+<tr><td class="k">Wind blink low level</td><td><input type="range" name="hi_wind_pct" min="0" max="100" value="@@HI_WIND_PCT@@" oninput="this.nextElementSibling.textContent=this.value+'%'"> <span>@@HI_WIND_PCT@@%</span></td></tr>
+<tr><td class="k">Lightning flash</td><td><input type="checkbox" name="show_lightning" @@CK_LIGHTNING@@></td></tr>
+<tr><td class="k">High-wind blink</td><td><input type="checkbox" name="show_hiwinds" @@CK_HIWINDS@@></td></tr>
+<tr><td class="k">Thermal derate</td><td><input type="checkbox" name="thermal_derate" @@CK_THERMAL@@></td></tr>
+<tr><td class="k">Time zone offset (hours)</td><td><input type="number" name="tz_offset" step="0.5" min="-12" max="14" value="@@TZ@@"></td></tr>
+</table></div>
+
+<div class="sec" style="border-left-color:#16a34a"><h2>Updates</h2>
+<table>
+<tr><td class="k">Check hourly</td><td><input type="checkbox" name="auto_update_check" @@CK_AUTOCHECK@@></td></tr>
+</table>
+<p class="note">Checks only flag a waiting update here. Applying it is always
+your button press below - the light never updates itself unasked.</p>
+<p><input class="btn" type="submit" value="Save settings"></p>
+</div>
+</form>
+
+<div class="sec" style="border-left-color:#16a34a"><h2>Software update</h2>
+<p>@@UPDATE_MSG@@</p>
+<form method="post" action="/update-check" style="display:inline">
+<input class="btn grey" type="submit" value="Check for updates"></form>
+<form method="post" action="/update-apply" style="display:inline"
+onsubmit="return confirm('Apply the update now? The light restarts when it is done.')">
+<input class="btn green" type="submit" value="Update now"></form>
+</div>
+
+<div class="sec" style="border-left-color:#b91c1c"><h2>Actions</h2>
+<form method="post" action="/reboot" style="display:inline"
+onsubmit="return confirm('Restart the light now?')">
+<input class="btn grey" type="submit" value="Reboot"></form>
+<form method="post" action="/rehome" style="display:inline"
+onsubmit="return confirm('Erase the saved Wi-Fi and restart into the setup portal? Use this to move the light to a new network or owner.')">
+<input class="btn red" type="submit" value="Re-home (erase Wi-Fi)"></form>
+</div>
+
+</div></body></html>

@@ -29,7 +29,6 @@ import time
 import admin
 import config as config_mod
 import metar
-import updater
 import version as version_mod
 import wifimgr
 
@@ -86,6 +85,7 @@ class State:
         self.want_reboot = False
         self.want_rehome = False
         self.want_update = False
+        self.want_update_check = False
         self.boot_ticks = time.ticks_ms()
         self.time_ok = False
 
@@ -306,6 +306,15 @@ def _wifi_recover():
     print("main: Wi-Fi back, ip:", st.ip)
 
 
+def _drop_updater():
+    # updater is imported lazily, only around update work, and evicted
+    # afterwards: its resident bytecode is heap the TLS handshake needs
+    # for the weather fetch (bench finding, Dec 4, 2026).
+    import sys
+    sys.modules.pop("updater", None)
+    gc.collect()
+
+
 def _housekeeping():
     if st.cfg_dirty:
         st.cfg_dirty = False
@@ -322,10 +331,21 @@ def _housekeeping():
         wifimgr.wipe_profiles()
         sleep_s(1)
         machine.reset()
+    if st.want_update_check:
+        st.want_update_check = False
+        import updater
+        gc.collect()
+        st.update = updater.check()
+        _drop_updater()
+        if not st.update_msg.startswith("Update"):
+            st.update_msg = ""
     if st.want_update:
         st.want_update = False
         print("main: applying update")
+        import updater
+        gc.collect()
         ok, msg = updater.apply(feed=_feed)
+        _drop_updater()
         st.update_msg = msg
         print("main: update result:", msg)
         if ok:
@@ -420,6 +440,7 @@ def main():
             except Exception:
                 st.rssi = None
             cfg = st.cfg
+            gc.collect()
             data = metar.fetch(cfg["airport"], cfg["metar_max_age_hr"])
             if data is not None:
                 st.category = data["category"]
@@ -435,7 +456,9 @@ def main():
                 fade_white()
                 if not first_fetch_done:
                     first_fetch_done = True
+                    import updater
                     updater.cleanup_backups()
+                    _drop_updater()
             else:
                 st.last_fetch = "failed - keeping last"
                 fetch_fails += 1
@@ -444,8 +467,10 @@ def main():
             now = time.time()
             if cfg["auto_update_check"] and now - last_update_check > 3600:
                 last_update_check = now
+                import updater
                 gc.collect()
                 st.update = updater.check()
+                _drop_updater()
                 if not st.update_msg.startswith("Update"):
                     st.update_msg = ""
             if now - last_ntp_try > 3600 and (not st.time_ok
