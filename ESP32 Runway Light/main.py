@@ -406,7 +406,7 @@ def main():
     blink_ip(st.ip)
     rainbow()
 
-    last_update_check = 0
+    last_update_check = time.time()
     last_ntp_try = time.time()
     first_fetch_done = False
     fetch_fails = 0
@@ -444,6 +444,7 @@ def main():
             now = time.time()
             if cfg["auto_update_check"] and now - last_update_check > 3600:
                 last_update_check = now
+                gc.collect()
                 st.update = updater.check()
                 if not st.update_msg.startswith("Update"):
                     st.update_msg = ""
