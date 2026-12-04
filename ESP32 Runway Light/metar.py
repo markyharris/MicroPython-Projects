@@ -11,7 +11,11 @@
 import time
 import ujson
 import usocket
-import ussl
+
+try:
+    import ssl
+except ImportError:
+    import ussl as ssl
 
 HOST = "aviationweather.gov"
 PATH = "/api/data/metar?ids=%s&format=json&hours=%s"
@@ -25,7 +29,7 @@ def _http_get(path):
     try:
         s.settimeout(SOCK_TIMEOUT)
         s.connect(ai[-1])
-        s = ussl.wrap_socket(s, server_hostname=HOST)
+        s = ssl.wrap_socket(s, server_hostname=HOST)
         s.write(b"GET " + path.encode() + b" HTTP/1.0\r\nHost: " +
                 HOST.encode() + b"\r\n\r\n")
         line = s.readline()
