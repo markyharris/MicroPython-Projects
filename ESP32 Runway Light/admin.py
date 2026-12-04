@@ -358,8 +358,19 @@ def serve(st):
 
 
 def start(st):
-    try:
-        _thread.stack_size(24 * 1024)
-    except Exception:
-        pass
-    _thread.start_new_thread(serve, (st,))
+    # The thread stack comes out of a tight RAM budget on the classic
+    # ESP32: 24 KB fit in v2.0.0 and stopped fitting once the ssl module
+    # joined the resident set (bench, Dec 4). Walk down a ladder of
+    # sizes instead of demanding one.
+    for size in (16 * 1024, 12 * 1024, 8 * 1024, 0):
+        try:
+            _thread.stack_size(size)
+        except Exception:
+            pass
+        try:
+            _thread.start_new_thread(serve, (st,))
+            print("admin: thread stack", size or "default")
+            return
+        except Exception:
+            continue
+    print("admin: could not start a thread - admin page unavailable")
