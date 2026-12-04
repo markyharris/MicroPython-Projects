@@ -1,0 +1,167 @@
+# Runway Light v2 - self-update from this project's GitHub folder.
+#
+# The pattern from Mark's other MicroPython builds: read the manifest fresh
+# from the repo on every check, compare git blob SHA-1 hashes, download only
+# what changed, verify every file, then swap the whole set in - main.py last,
+# old files kept as .bak until the new build proves itself. A failed
+# download or hash check changes nothing on the board. runway_config.json
+# and wifi.dat are never in the manifest, so settings and Wi-Fi credentials
+# survive every update. Checks flag an update; applying one is always the
+# owner's button press on the admin page.
+
+import binascii
+import os
+import uhashlib
+import ujson
+import urequests
+
+RAW_BASE = ("https://raw.githubusercontent.com/markyharris/MicroPython-Projects"
+            "/main/ESP32%20Runway%20Light/")
+MANIFEST_NAME = "update_manifest.json"
+
+
+def _hash_header(h, size):
+    h.update(b"blob ")
+    h.update(str(size).encode())
+    h.update(b"\x00")
+
+
+def _blob_sha(data):
+    h = uhashlib.sha1()
+    _hash_header(h, len(data))
+    h.update(data)
+    return binascii.hexlify(h.digest()).decode()
+
+
+def _local_sha(path):
+    try:
+        h = uhashlib.sha1()
+        _hash_header(h, os.stat(path)[6])
+        with open(path, "rb") as f:
+            while True:
+                chunk = f.read(1024)
+                if not chunk:
+                    break
+                h.update(chunk)
+        return binascii.hexlify(h.digest()).decode()
+    except Exception:
+        return None
+
+
+def _get(url):
+    resp = None
+    try:
+        resp = urequests.get(url)
+        if resp.status_code != 200:
+            print("update: HTTP", resp.status_code, url)
+            return None
+        return resp.content
+    except Exception as e:
+        print("update: fetch failed:", e)
+        return None
+    finally:
+        if resp is not None:
+            try:
+                resp.close()
+            except Exception:
+                pass
+
+
+def _manifest():
+    raw = _get(RAW_BASE + MANIFEST_NAME)
+    if raw is None:
+        return None, "could not reach GitHub"
+    try:
+        m = ujson.loads(raw)
+        if not isinstance(m.get("files"), list):
+            raise ValueError("no files list")
+        return m, None
+    except Exception:
+        return None, "bad update manifest"
+
+
+def check():
+    """Compare the board against the repo. Returns a dict:
+    available (bool), version (repo version string), changed (list of
+    board paths), error (str or None)."""
+    out = {"available": False, "version": None, "changed": [], "error": None}
+    manifest, err = _manifest()
+    if manifest is None:
+        out["error"] = err
+        return out
+    out["version"] = manifest.get("version")
+    for entry in manifest["files"]:
+        if _local_sha(entry["path"]) != entry["sha"]:
+            out["changed"].append(entry["path"])
+    out["available"] = len(out["changed"]) > 0
+    return out
+
+
+def _drop_new(entries):
+    for entry in entries:
+        try:
+            os.remove(entry["path"] + ".new")
+        except Exception:
+            pass
+
+
+def apply(feed=None):
+    """Download, verify and swap in every changed file.
+    Returns (ok, message). The caller reboots on success."""
+    manifest, err = _manifest()
+    if manifest is None:
+        return (False, err)
+    changed = [e for e in manifest["files"]
+               if _local_sha(e["path"]) != e["sha"]]
+    if not changed:
+        return (True, "already up to date")
+
+    # Phase 1: fetch and verify the whole set before touching a live file.
+    for entry in changed:
+        if feed:
+            feed()
+        data = _get(RAW_BASE + entry["path"])
+        if data is None:
+            _drop_new(changed)
+            return (False, "download failed: " + entry["path"])
+        if _blob_sha(data) != entry["sha"]:
+            _drop_new(changed)
+            return (False, "hash check failed: " + entry["path"])
+        with open(entry["path"] + ".new", "wb") as f:
+            f.write(data)
+        data = None
+
+    # Phase 2: swap, main.py last, keeping the old files as .bak.
+    ordered = [e for e in changed if e["path"] != "main.py"]
+    ordered += [e for e in changed if e["path"] == "main.py"]
+    for entry in ordered:
+        if feed:
+            feed()
+        path = entry["path"]
+        try:
+            os.remove(path + ".bak")
+        except Exception:
+            pass
+        try:
+            os.rename(path, path + ".bak")
+        except Exception:
+            pass
+        os.rename(path + ".new", path)
+    return (True, "updated to " + str(manifest.get("version")))
+
+
+def cleanup_backups():
+    # Called by main.py once the new build has run healthily: the .bak
+    # safety copies have done their job.
+    for folder in (".", "lib"):
+        try:
+            names = os.listdir(folder)
+        except Exception:
+            continue
+        for name in names:
+            if name.endswith(".bak"):
+                path = name if folder == "." else folder + "/" + name
+                try:
+                    os.remove(path)
+                except Exception:
+                    pass

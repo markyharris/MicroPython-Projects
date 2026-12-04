@@ -1,345 +1,466 @@
-# ESP32-Runway Light by Mark Harris
-# Version 1.3 
+# Runway Light v2 - main.
 #
-# UPDATED TO WORK WITH NEW FAA API,  https://aviationweather.gov/data/api/#/Dataserver/dataserverMetars
-# Uses an ESP32 to drive addressable LED's,
-#  Example ESP32
-#    https://www.aliexpress.us/item/3256804928892251.html?spm=a2g0o.order_list.order_list_main.5.773d1802eZ3wP3&gatewayAdapt=glo2usa&_randl_shipto=US
-#  Example Addressable LED's
-#    https://www.adafruit.com/product/4560
+# Shows one airport's METAR flight category as a color on an addressable
+# LED - built for a single 12 V WS2811 high-power pixel module bolted to the
+# metal bracket inside a runway light lens, and still able to drive a strip.
 #
-# Use this to drive LED's inside the clear lens of a runway light.
-# Here's a link to an example runway light;
-#    https://www.ebay.com/itm/115559595023?mkcid=16&mkevt=1&mkrid=711-127632-2357-0&ssspo=nkjHLfN6TEK&sssrc=2047675&ssuid=TNlVSH4kTeK&widget_ver=artemis&media=COPY
-#
-# Install micropython onto ESP32.
-#    https://randomnerdtutorials.com/getting-started-thonny-micropython-python-ide-esp32-esp8266/
-#
-# Use Thonny's 'Manage Packages' to install the following; (or use command line to install if desired).
-#    micropython-xml.etree.ElementTree
-#    micropython-xmltok2
-#    micropython-urequests
-#
-# This version includes;
-#    WifiManager - https://randomnerdtutorials.com/esp32-wi-fi-manager-asyncwebserver/
-#    Dimming (or off) between two times, for night operations if desired
-#    Lightning display if lightning is reported in the METAR
-#    Display high winds by blinking led's if winds above threshold
-#    Can use either RGB LED's (WS2812) or GRB LED's (WS2811)
+# What v2 changes from v1, and why:
+#   - One pixel at a capped brightness instead of a 50-LED strip at 100%:
+#     the strip build cooked its wires and embrittled its plastic inside
+#     the sealed globe. Brightness is the heat control, and a chip
+#     temperature derate backs it up.
+#   - METARs come from aviationweather.gov's JSON API (v1's XML dataserver
+#     feed and its XML libraries are gone).
+#   - Settings live on an admin page (and in runway_config.json), not in
+#     edited code variables.
+#   - Failures degrade instead of rebooting: a failed fetch keeps the last
+#     category, three failures stop trusting it, the watchdog catches true
+#     hangs, and only repeated loop errors restart the board.
+#   - Standard fittings from Mark's other builds: setup-AP re-homing,
+#     hourly update check with manual apply, /api/status for Project
+#     Finder, and the boot IP blink code on the pixel.
 
-
-# Imports
-import wifimgr   # Complete wifimanager project details at https://RandomNerdTutorials.com
-import time
+import gc
 import machine
-import neopixel  # docs, https://docs.micropython.org/en/latest/esp8266/tutorial/neopixel.html
-import xml.etree.ElementTree as ET # docs, https://pypi.org/project/micropython-xml.etree.ElementTree/
-import urequests # docs, https://makeblock-micropython-api.readthedocs.io/en/latest/public_library/Third-party-libraries/urequests.html
-import gc        # https://docs.micropython.org/en/latest/library/gc.html
+import neopixel
 import ntptime
+import time
+
+import admin
+import config as config_mod
+import metar
+import updater
+import version as version_mod
+import wifimgr
+
+try:
+    import esp32
+except Exception:
+    esp32 = None
+
+# Flight-category colors (v1 values, unchanged).
+VFR_COLOR = (0, 255, 0)        # green
+MVFR_COLOR = (0, 0, 255)       # blue
+IFR_COLOR = (255, 0, 0)        # red
+LIFR_COLOR = (153, 0, 153)     # magenta
+NOWX_COLOR = (15, 15, 15)      # grey - no weather
+LIGHTNING_COLOR = (200, 200, 10)  # yellow
+OFF_COLOR = (0, 0, 0)
+WHITE = (255, 255, 255)
+
+FC_COLORS = {
+    "VFR": VFR_COLOR,
+    "MVFR": MVFR_COLOR,
+    "IFR": IFR_COLOR,
+    "LIFR": LIFR_COLOR,
+}
+
+# Thermal derate guard rails on the ESP32's internal sensor. It reads high
+# and rough, so these are a safety net, not a thermometer: full brightness
+# up to the knee, easing to the floor at the hot end.
+DERATE_KNEE_F = 175.0
+DERATE_HOT_F = 205.0
+DERATE_FLOOR = 0.25
+
+# Boot IP blink code: white / amber / violet for the hundreds / tens / ones
+# digit of the last IP octet (the Nov 16 house spec).
+BLINK_COLORS = ((255, 255, 255), (255, 140, 0), (148, 0, 211))
 
 
-# Variables
-airport ="KFLG"                   # Choose airport that reports METAR's. Use www.skyvector.com to be sure
-hi_winds = 15                     # wind speed in kts to blink LED's
-show_lightning = 1                # 1 = Yes, 0 = No. Flash yellow if lightning in area
-show_hiwinds = 1                  # 1 = Yes, 0 = No. Blink led if winds are above 'hi_winds'
-rgb_grb = 1                       # 1 = Use RGB color codes, 0 = Use GRB color codes
-time_zone = -7                    # change to match location. Arizona = -7, Boston = -5
-update_interval = 5               # in Minutes
-dim_time = (21, 30, 0)            # Use 24 hour time. Set both times to the same to disable 
-bright_time = (6, 30, 0)          # format (hours, minutes, seconds) No leading zeros
-dim_brightness = 5                # in percentage of normal brightness, 0 to turn off led's
-normal_brightness = 100           # 100% = max brightness
-hi_wind_brightness = 10           # in %, brightness to blink if hi winds are above hi_winds
-num_leds = 50                     # number of LED's in string
-pin = 27                          # pin number used to address LED string
-metar_age = 2.5                   # Longest acceptable age of metar returned by FAA in hours
-wifi_led = machine.Pin(2, machine.Pin.OUT)
-url = f"https://aviationweather.gov/api/data/dataserver?requestType=retrieve&dataSource=metars&format=xml&mostRecent=true&mostRecentForEachStation=constraint&hoursBeforeNow="+str(metar_age)+"&stationString="
-debug = 0                         # 1 = cycle through each wx color to determine if colors look proper
+class State:
+    def __init__(self, cfg):
+        self.cfg = cfg
+        self.cfg_dirty = False
+        self.ip = None
+        self.ssid = None
+        self.rssi = None
+        self.category = None
+        self.wx = ""
+        self.wind_kt = None
+        self.gust_kt = None
+        self.metar_age_min = None
+        self.last_fetch = "not yet"
+        self.chip_temp_f = None
+        self.update = None
+        self.update_msg = ""
+        self.want_reboot = False
+        self.want_rehome = False
+        self.want_update = False
+        self.boot_ticks = time.ticks_ms()
+        self.time_ok = False
 
 
-# Thunderstorm and lightning METAR weather description codes that denote lightning in the area.
-wx_lghtn_ck = ["TS", "TSRA", "TSGR", "+TSRA", "TSRG", "FC", "SQ", "VCTS", "VCTSRA", "VCTSDZ", "LTG"]
+st = None
+wdt = None
+wlan = None
+np = None
+_derate = 1.0
 
 
-# Constants
-VFR_COLOR = (0, 255, 0)           # GREEN 
-MVFR_COLOR = (0,0,255)            # BLUE
-IFR_COLOR = (255, 0, 0)           # RED
-LIFR_COLOR = (153, 0, 153)        # MAGENTA
-NOWX_COLOR = (15,15,15)           # GREY
-LIGHTNING_COLOR = (200, 200, 10)  # YELLOW
-OFF_COLOR = (0, 0, 0)             # BLACK
-WHITE = (255, 255, 255)           # WHITE
-
-COLOR_LIST = [VFR_COLOR, MVFR_COLOR, IFR_COLOR, LIFR_COLOR, NOWX_COLOR]
-FC_LIST = ["VFR", "MVFR", "IFR", "LIFR", "NOWX"]
+def _feed():
+    if wdt is not None:
+        try:
+            wdt.feed()
+        except Exception:
+            pass
 
 
-# Set instance of neopixel
-np = neopixel.NeoPixel(machine.Pin(pin), num_leds)
+def sleep_s(seconds):
+    # Sleep in small slices so the watchdog stays fed through long waits.
+    end = time.ticks_add(time.ticks_ms(), int(seconds * 1000))
+    while time.ticks_diff(end, time.ticks_ms()) > 0:
+        _feed()
+        time.sleep(0.2)
 
 
-# Garbage Collection
-gc.enable()      # garbage collecting to speed things up?
-gc.collect()     # force collection to start
+# ---------- the pixel ----------
+
+def _apply_order(color):
+    if st.cfg["color_order"] == "GRB":
+        return (color[1], color[0], color[2])
+    return color
 
 
-# Routines
-def time_in_range(start, end, x): # See if a time falls within a range
+def _set_raw(color, frac):
+    c = _apply_order(color)
+    out = (int(c[0] * frac), int(c[1] * frac), int(c[2] * frac))
+    for i in range(st.cfg["num_leds"]):
+        np[i] = out
+    np.write()
+
+
+def show(color, pct):
+    # pct is a percent of full; the thermal derate rides on top of it.
+    if pct <= 0:
+        _set_raw(OFF_COLOR, 0)
+    else:
+        _set_raw(color, (pct / 100.0) * _derate)
+
+
+def _rebuild_pixel():
+    global np
+    np = neopixel.NeoPixel(machine.Pin(st.cfg["pin"]),
+                           st.cfg["num_leds"], timing=1)
+    show(OFF_COLOR, 0)
+
+
+# ---------- time of day / brightness ----------
+
+def _hhmm_to_min(s):
+    return int(s[0:2]) * 60 + int(s[3:5])
+
+
+def is_night():
+    if not st.time_ok:
+        return False
+    t = time.localtime(time.time() + st.cfg["tz_offset"] * 3600)
+    now = t[3] * 60 + t[4]
+    start = _hhmm_to_min(st.cfg["dim_start"])
+    end = _hhmm_to_min(st.cfg["bright_start"])
     if start <= end:
-        return start <= x <= end
+        return start <= now < end
+    return now >= start or now < end
+
+
+def brightness_now():
+    return st.cfg["dim_pct"] if is_night() else st.cfg["brightness_pct"]
+
+
+def read_chip_temp():
+    global _derate
+    st.chip_temp_f = None
+    if esp32 is not None:
+        try:
+            st.chip_temp_f = esp32.raw_temperature()
+        except Exception:
+            st.chip_temp_f = None
+    if not st.cfg["thermal_derate"] or st.chip_temp_f is None:
+        _derate = 1.0
+        return
+    t = st.chip_temp_f
+    if t <= DERATE_KNEE_F:
+        _derate = 1.0
+    elif t >= DERATE_HOT_F:
+        _derate = DERATE_FLOOR
     else:
-        return start <= x or x <= end
+        span = DERATE_HOT_F - DERATE_KNEE_F
+        _derate = 1.0 - (1.0 - DERATE_FLOOR) * (t - DERATE_KNEE_F) / span
 
 
-def dim_leds(brightness, color):
-    if brightness > 0:
-        brightness = brightness/100 # change from percentage to decimal
-    r,g,b = color
-    if r > 0:
-        r = r * brightness
-    if g > 0:
-        g = g * brightness
-    if b > 0:
-        b = b * brightness
-    color = (int(r),int(g),int(b))
-    return(color)
+# ---------- startup shows ----------
+
+def blink_ip(ip):
+    # Last octet, digit by digit, three repeats, then weather duty.
+    try:
+        last = int(ip.split(".")[3])
+    except Exception:
+        return
+    digits = (last // 100, (last // 10) % 10, last % 10)
+    for _ in range(3):
+        for pos in range(3):
+            d = digits[pos]
+            color = BLINK_COLORS[pos]
+            if d == 0:
+                show(color, 60)
+                sleep_s(0.9)
+                show(OFF_COLOR, 0)
+                sleep_s(0.25)
+            else:
+                for _i in range(d):
+                    show(color, 60)
+                    sleep_s(0.3)
+                    show(OFF_COLOR, 0)
+                    sleep_s(0.25)
+            sleep_s(0.65)
+        sleep_s(2.5)
+    show(OFF_COLOR, 0)
 
 
-# Rainbow Animation function, Altered - taken from https://github.com/JJSilva/NeoSectional/blob/master/metar.py
-def rainbowCycle(strip=np, iterations=3, wait=.001):
-    def wheel(pos):
-        if pos < 85:
-            return (pos * 3, 255 - pos * 3, 0)
-        elif pos < 170:
-            pos -= 85
-            return (255 - pos * 3, 0, pos * 3)
+def _wheel(pos):
+    if pos < 85:
+        return (pos * 3, 255 - pos * 3, 0)
+    if pos < 170:
+        pos -= 85
+        return (255 - pos * 3, 0, pos * 3)
+    pos -= 170
+    return (0, pos * 3, 255 - pos * 3)
+
+
+def rainbow():
+    # v1's startup rainbow, bounded: one hue sweep, then done.
+    n = st.cfg["num_leds"]
+    frac = (brightness_now() / 100.0) * _derate
+    if frac <= 0:
+        frac = 0.6
+    steps = 128
+    for j in range(steps):
+        _feed()
+        base = (j * 256) // steps
+        for i in range(n):
+            c = _wheel((base + (i * 256) // n) & 255)
+            c = _apply_order(c)
+            np[i] = (int(c[0] * frac), int(c[1] * frac), int(c[2] * frac))
+        np.write()
+        time.sleep(0.015)
+
+
+def fade_white():
+    # v1's "new data" cue: a white flash fading out at each good fetch.
+    b = brightness_now()
+    if b <= 0:
+        return
+    for step in range(25, -1, -1):
+        _feed()
+        _set_raw(WHITE, (step / 25.0) * (b / 100.0) * _derate)
+        time.sleep(0.02)
+
+
+# ---------- weather display ----------
+
+def _has_lightning(wx):
+    # wx_string tokens are things like "-TSRA" or "VCTS": substring checks
+    # catch them all (v1's exact match missed the prefixed forms). No
+    # non-thunderstorm phenomenon code contains "TS".
+    return ("TS" in wx) or ("LTG" in wx) or ("FC" in wx) or ("SQ" in wx)
+
+
+def _lightning_flash(color):
+    b = brightness_now()
+    for _ in range(2):
+        show(LIGHTNING_COLOR, b)
+        sleep_s(0.2)
+        show(color, b)
+        sleep_s(0.3)
+
+
+def display_cycle(seconds):
+    end = time.ticks_add(time.ticks_ms(), int(seconds * 1000))
+    color = FC_COLORS.get(st.category, NOWX_COLOR)
+    while time.ticks_diff(end, time.ticks_ms()) > 0:
+        b = brightness_now()
+        show(color, b)
+        sleep_s(4)
+        if st.cfg["show_lightning"] and st.wx and _has_lightning(st.wx):
+            _lightning_flash(color)
+        if (st.cfg["show_hiwinds"] and st.wind_kt is not None
+                and st.wind_kt >= st.cfg["hi_wind_kt"]):
+            show(color, b * st.cfg["hi_wind_pct"] / 100.0)
+            sleep_s(1)
+            show(color, b)
+            sleep_s(1)
+        _housekeeping()
+
+
+# ---------- housekeeping ----------
+
+def _wifi_recover():
+    print("main: Wi-Fi down - reconnecting")
+    while not wlan.isconnected():
+        show(NOWX_COLOR, 25)
+        sleep_s(1)
+        show(OFF_COLOR, 0)
+        sleep_s(1)
+        if wifimgr.quick_reconnect():
+            break
+    st.ip = wlan.ifconfig()[0]
+    print("main: Wi-Fi back, ip:", st.ip)
+
+
+def _housekeeping():
+    if st.cfg_dirty:
+        st.cfg_dirty = False
+        _rebuild_pixel()
+        print("main: settings reloaded")
+    if wlan is not None and not wlan.isconnected():
+        _wifi_recover()
+    if st.want_reboot:
+        print("main: reboot requested from admin")
+        sleep_s(1)
+        machine.reset()
+    if st.want_rehome:
+        print("main: re-home requested from admin")
+        wifimgr.wipe_profiles()
+        sleep_s(1)
+        machine.reset()
+    if st.want_update:
+        st.want_update = False
+        print("main: applying update")
+        ok, msg = updater.apply(feed=_feed)
+        st.update_msg = msg
+        print("main: update result:", msg)
+        if ok:
+            sleep_s(1)
+            machine.reset()
         else:
-            pos -= 170
-            return (0, pos * 3, 255 - pos * 3)
+            st.update = None
 
-    for j in range(256*iterations):
-        for led_pin in range(num_leds):
-            np[led_pin]=(dim_leds(get_brightness(),(wheel((int(led_pin * 256 / num_leds) + j) & 255))))
-        np.write()
-        time.sleep(wait/100)
-        
 
-def fade(start_color=WHITE, delay=.02):
-    for j in range(num_leds):
-        r,g,b = start_color
-        
-    for x in range(52):
-        time.sleep(delay)
-        r = r - 5
-        g = g - 5
-        b = b - 5
-        if r <= 0:
-            r = 0
-        if g <= 0:
-            g = 0
-        if b <= 0:
-            b = 0
-        
-        for j in range(num_leds):
-            color = (r,g,b)
-            np[j] = dim_leds(get_brightness(), color)
-        np.write()
-    time.sleep(.5)
-        
+def sync_time(tries=3):
+    ntptime.host = "pool.ntp.org"
+    for _ in range(tries):
+        try:
+            ntptime.settime()
+            st.time_ok = True
+            print("main: clock set from NTP")
+            return True
+        except Exception as e:
+            print("main: NTP failed:", e)
+            sleep_s(2)
+    return False
 
-def get_fc_color(data):
-    if data not in FC_LIST:
-        pin_color = NOWX_COLOR
-    else:
-        for j in range(len(FC_LIST)):
-            if data == FC_LIST[j]:
-                pin_color = COLOR_LIST[j]
-    return(rgbgrb(pin_color))
-    
 
-def set_wifi(): # Uses wifimgr.py
+def _force_setup_check():
+    # Holding the BOOT button (GPIO 0) low for ~3 s at power-up wipes the
+    # saved Wi-Fi and drops into the setup portal (the ticker pattern).
+    try:
+        btn = machine.Pin(0, machine.Pin.IN, machine.Pin.PULL_UP)
+        if btn.value() == 0:
+            t0 = time.ticks_ms()
+            while btn.value() == 0:
+                if time.ticks_diff(time.ticks_ms(), t0) > 3000:
+                    print("main: BOOT held - wiping Wi-Fi profiles")
+                    wifimgr.wipe_profiles()
+                    return
+                time.sleep(0.1)
+    except Exception:
+        pass
+
+
+def _start_wdt():
+    global wdt
+    for timeout in (30000, 15000, 5000):
+        try:
+            wdt = machine.WDT(id=0, timeout=timeout)
+            print("main: watchdog on,", timeout, "ms")
+            return
+        except Exception:
+            wdt = None
+    print("main: watchdog unavailable on this build")
+
+
+def main():
+    global st, wlan
+    st = State(config_mod.load())
+    _force_setup_check()
+    _rebuild_pixel()
+    led = machine.Pin(2, machine.Pin.OUT)
+    led.value(0)
+
     wlan = wifimgr.get_connection()
     if wlan is None:
-        print("Could not initialize the network connection.")
-        wifi_led.value(0)
-        while True:
-            pass
-    else:
-        wifi_led.value(1)
-
-
-def clear(color=OFF_COLOR):
-    for j in range(num_leds):
-        np[j] = color
-        np.write()
-        
-    
-def get_brightness():
-    global hour, min, sec 
-    # Check time of day to see if it should be dimmed or not
-    y,m,md,hour,min,sec,wd,yd = time.localtime(time.time() + UTC_OFFSET) #time.localtime()
-    if time_in_range(dim_time, bright_time, (hour,min,sec)):
-        default_brightness = dim_brightness
-    else:
-        default_brightness = normal_brightness
-    return(default_brightness)
-
-
-def show_lightning():
-    if show_lightning == 0:
-        return
-    
-    # Display Lightning if present in wxstring
-    for iter in range(2):
-        if wxstring in wx_lghtn_ck:
-            clear()
-            for j in range(num_leds):
-                np[j] = dim_leds(get_brightness(), LIGHTNING_COLOR)
-            np.write()
-            time.sleep(.2)
-            
-    for j in range(num_leds):        
-        np[j] = dim_leds(get_brightness(), get_fc_color(flight_category))
-    np.write()
-    time.sleep(2)
-
-
-def show_hiwinds():
-    if show_hiwinds == 0:
-        return
-    
-    global wind_speed
-    if int(wind_speed) >= hi_winds:
-        r,g,b = get_fc_color(flight_category)
-        dr = r * hi_wind_brightness/100
-        dg = g * hi_wind_brightness/100
-        db = b * hi_wind_brightness/100
-        dim_color = (int(dr),int(dg),int(db))
-#                print(dim_color) # debug
-        for j in range(num_leds):
-            np[j] = dim_leds(get_brightness(), dim_color)                    
-        np.write()
-        time.sleep(1)
-            
-        for j in range(num_leds):        
-            np[j] = dim_leds(get_brightness(), get_fc_color(flight_category))
-        np.write()
-        time.sleep(1)
-
-
-def rgbgrb(color):
-    if rgb_grb:
-        return(color)
-    
-    r,g,b = color
-    xcolor = (g,r,b)
-    return(xcolor)
-
-
-def debug_color():
-    if debug == 1:
-        for color in COLOR_LIST:
-            for j in range(num_leds):        
-                np[j] = dim_leds(get_brightness(), color)
-            np.write()
-            time.sleep(2)
-    else:
-        return
-
-
-# Start of Executed Code
-if __name__ == "__main__":
-    set_wifi()
-    
-    #Set Time server info
-    UTC_OFFSET = time_zone * 60 * 60  # Change the first number to match your timezone
-    ntptime.host = "us.pool.ntp.org"  #"1.europe.pool.ntp.org"
-    #print("Local time before synchronization：%s" %str(time.localtime())) # debug
-    try:
-        ntptime.settime()
-    except:
-        print("Internet Not Available Yet. Will Reboot in 60 sec")
+        print("main: no network - restarting in 60 s")
         time.sleep(60)
         machine.reset()
+    st.ip = wlan.ifconfig()[0]
+    try:
+        st.ssid = wlan.config("essid")
+    except Exception:
+        st.ssid = None
+    led.value(1)
 
-    #print("Local time after synchronization：%s" %str(time.localtime())) # debug
+    _start_wdt()
+    admin.start(st)
+    sync_time()
+    print("main: Runway Light v" + version_mod.VERSION +
+          " - admin at http://" + st.ip + "/")
+    blink_ip(st.ip)
+    rainbow()
 
-    print("ESP32-Runway Light\n"+"Ctrl-C to Exit"+"\n")
-    clear()
-    debug_color() # will only run if 'debug = 1'
-    rainbowCycle(np,1)
-
-    try: # Comment out when needed to diagnose errors
-#    while True: # Uncomment when needed to diagnose errors
-        while True:
-            fade()
-            flight_category = "NOWX"          # Initialize flight category, assuming no weather reporting
-            station_id = ""
-            wxstring = ""                     # Initialize wxstring
-            wind_speed = "0"
-            
-            # Get Metar Data from FAA
-            f = urequests.get(url+airport).text
-            root = ET.fromstring(f)
-            print(f) # debug, view raw XML data returned
-
-            for j in range(int(root[6].attrib['num_results'])): # Get num or results to iterate
-                for metar in root[6][j]:      # will grab an individual airport's data
-                    if metar.tag == 'station_id':
-                        station_id = metar.text
-                    if metar.tag == 'flight_category':
-                        flight_category = metar.text
-                    if metar.tag == 'wx_string':
-                        wxstring = metar.text
-                    if metar.tag == 'wind_speed_kt':
-                        wind_speed = metar.text
-
-                if station_id != "" or flight_category != "":
-                    print(station_id, "is", flight_category)
-                else:
-                    print(airport,"is not reporting")
-                    
-                # Standard Output
-                if wxstring != "":
-                    print("Weather String = "+str(wxstring))
-                str_min = str(min)
-                str_hour = str(hour)
-                if len(str_min) < 2:
-                    str_min = "0"+str_min
-                if len(str_hour) < 2:
-                    str_hour = "0"+str_hour
-                print("Time = "+str_hour+":"+str_min)
-
-            timeout_start = time.time() # Set current moment we enter this code
-            while time.time() < timeout_start + (update_interval * 60): # Cycle through this until update needed
-
-                # Display flightcategory data on all LED's in string
-                for j in range(num_leds):
-                    np[j] = dim_leds(get_brightness(), get_fc_color(flight_category))
-                np.write()            
-                time.sleep(4)
-
-                show_lightning()
-                show_hiwinds()
-
-    except KeyboardInterrupt:
-        clear()
-        print("\nKeyboard Interrupt Received")
-        print("\nExiting Program")
-        
-    except Exception as e: # Reset controller and see if issue is temporary
-        clear()
-        print("\nResetting ESP32 in 1 minute")
-        print("\nException:\n",e)
-        timeout_start = time.time() # Set current moment we enter this code
-        while time.time() < timeout_start + (60): # Cycle through this until update needed
-            fade()
-            time.sleep(1)
-#        time.sleep(60)
-        machine.reset()
+    last_update_check = 0
+    last_ntp_try = time.time()
+    first_fetch_done = False
+    fetch_fails = 0
+    loop_errors = 0
+    while True:
+        try:
+            _housekeeping()
+            read_chip_temp()
+            try:
+                st.rssi = wlan.status("rssi")
+            except Exception:
+                st.rssi = None
+            cfg = st.cfg
+            data = metar.fetch(cfg["airport"], cfg["metar_max_age_hr"])
+            if data is not None:
+                st.category = data["category"]
+                st.wx = data["wx"]
+                st.wind_kt = data["wind_kt"]
+                st.gust_kt = data["gust_kt"]
+                st.metar_age_min = data["age_min"]
+                st.last_fetch = "ok"
+                fetch_fails = 0
+                loop_errors = 0
+                print("main:", cfg["airport"], st.category, "|",
+                      st.wx or "no wx", "| wind", st.wind_kt, "kt")
+                fade_white()
+                if not first_fetch_done:
+                    first_fetch_done = True
+                    updater.cleanup_backups()
+            else:
+                st.last_fetch = "failed - keeping last"
+                fetch_fails += 1
+                if fetch_fails >= 3:
+                    st.category = None  # stop trusting stale data
+            now = time.time()
+            if cfg["auto_update_check"] and now - last_update_check > 3600:
+                last_update_check = now
+                st.update = updater.check()
+                if not st.update_msg.startswith("Update"):
+                    st.update_msg = ""
+            if now - last_ntp_try > 3600 and (not st.time_ok
+                                              or now - last_ntp_try > 86400):
+                last_ntp_try = now
+                sync_time(tries=1)
+            gc.collect()
+            display_cycle(cfg["update_interval_min"] * 60)
+        except Exception as e:
+            print("main: loop error:", e)
+            loop_errors += 1
+            if loop_errors >= 5:
+                print("main: repeated errors - restarting")
+                sleep_s(5)
+                machine.reset()
+            sleep_s(5)
 
 
+main()

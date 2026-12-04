@@ -1,5 +1,6 @@
-# This file is executed on every boot (including wake-boot from deepsleep)
-#import esp
-#esp.osdebug(None)
-#import webrepl
-#webrepl.start()
+# Runway Light v2 - boot.py (runs before main.py on every boot)
+import esp
+import gc
+
+esp.osdebug(None)
+gc.collect()
