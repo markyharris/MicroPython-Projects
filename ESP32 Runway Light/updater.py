@@ -14,11 +14,17 @@ import gc
 import os
 import uhashlib
 import ujson
-import urequests
+import usocket
+
+try:
+    import ssl
+except ImportError:
+    import ussl as ssl
 
 RAW_BASE = ("https://raw.githubusercontent.com/markyharris/MicroPython-Projects"
             "/main/ESP32%20Runway%20Light/")
 MANIFEST_NAME = "update_manifest.json"
+SOCK_TIMEOUT = 10
 
 
 def _hash_header(h, size):
@@ -49,27 +55,72 @@ def _local_sha(path):
         return None
 
 
-def _get(url):
-    resp = None
+def _https_get(url, feed=None):
+    """GET an https URL, hand-rolled like the METAR client: HTTP/1.0,
+    Connection: close, 10 s socket timeouts, body read in bounded
+    chunks. urequests used to do this job, but its read-until-close
+    stalls ~30 s against GitHub's CDN (watchdog abort, Dec 4) and its
+    read-all buffering fragments the heap the TLS handshake needs."""
+    rest = url.split("://", 1)[1]
+    host, _, path = rest.partition("/")
+    path = "/" + path
+    ai = usocket.getaddrinfo(host, 443, 0, usocket.SOCK_STREAM)[0]
+    s = usocket.socket(ai[0], ai[1], ai[2])
     try:
-        resp = urequests.get(url)
-        if resp.status_code != 200:
-            print("update: HTTP", resp.status_code, url)
+        s.settimeout(SOCK_TIMEOUT)
+        s.connect(ai[-1])
+        s = ssl.wrap_socket(s, server_hostname=host)
+        s.write(b"GET " + path.encode() + b" HTTP/1.0\r\nHost: " +
+                host.encode() + b"\r\nConnection: close\r\n\r\n")
+        line = s.readline()
+        parts = line.split(None, 2)
+        status = int(parts[1]) if len(parts) > 1 else 0
+        length = None
+        while True:
+            line = s.readline()
+            if not line or line == b"\r\n":
+                break
+            low = line.lower()
+            if low.startswith(b"content-length:"):
+                try:
+                    length = int(line.split(b":", 1)[1].strip())
+                except Exception:
+                    length = None
+        chunks = []
+        got = 0
+        while length is None or got < length:
+            want = 1024
+            if length is not None:
+                want = min(want, length - got)
+            data = s.read(want)
+            if not data:
+                break
+            chunks.append(data)
+            got += len(data)
+            if feed:
+                feed()
+        return status, b"".join(chunks)
+    finally:
+        try:
+            s.close()
+        except Exception:
+            pass
+
+
+def _get(url, feed=None):
+    try:
+        status, body = _https_get(url, feed=feed)
+        if status != 200:
+            print("update: HTTP", status, url)
             return None
-        return resp.content
+        return body
     except Exception as e:
         print("update: fetch failed:", e)
         return None
-    finally:
-        if resp is not None:
-            try:
-                resp.close()
-            except Exception:
-                pass
 
 
-def _manifest():
-    raw = _get(RAW_BASE + MANIFEST_NAME)
+def _manifest(feed=None):
+    raw = _get(RAW_BASE + MANIFEST_NAME, feed=feed)
     if raw is None:
         return None, "could not reach GitHub"
     try:
@@ -81,13 +132,13 @@ def _manifest():
         return None, "bad update manifest"
 
 
-def check():
+def check(feed=None):
     """Compare the board against the repo. Returns a dict:
     available (bool), version (repo version string), changed (list of
     board paths), error (str or None)."""
     out = {"available": False, "version": None, "changed": [], "error": None}
     gc.collect()
-    manifest, err = _manifest()
+    manifest, err = _manifest(feed=feed)
     if manifest is None:
         out["error"] = err
         return out
@@ -111,7 +162,7 @@ def apply(feed=None):
     """Download, verify and swap in every changed file.
     Returns (ok, message). The caller reboots on success."""
     gc.collect()
-    manifest, err = _manifest()
+    manifest, err = _manifest(feed=feed)
     if manifest is None:
         return (False, err)
     changed = [e for e in manifest["files"]
@@ -124,7 +175,7 @@ def apply(feed=None):
         if feed:
             feed()
         gc.collect()
-        data = _get(RAW_BASE + entry["path"])
+        data = _get(RAW_BASE + entry["path"], feed=feed)
         if data is None:
             _drop_new(changed)
             return (False, "download failed: " + entry["path"])

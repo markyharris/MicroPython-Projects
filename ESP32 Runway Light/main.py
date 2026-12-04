@@ -335,7 +335,7 @@ def _housekeeping():
         st.want_update_check = False
         import updater
         gc.collect()
-        st.update = updater.check()
+        st.update = updater.check(feed=_feed)
         _drop_updater()
         if not st.update_msg.startswith("Update"):
             st.update_msg = ""
@@ -469,7 +469,7 @@ def main():
                 last_update_check = now
                 import updater
                 gc.collect()
-                st.update = updater.check()
+                st.update = updater.check(feed=_feed)
                 _drop_updater()
                 if not st.update_msg.startswith("Update"):
                     st.update_msg = ""
