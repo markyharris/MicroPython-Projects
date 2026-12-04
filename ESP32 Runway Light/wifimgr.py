@@ -294,7 +294,8 @@ will join that network and show you its new address.</p>
 %s
 <p>Or type a network name (for a hidden network):<br>
 <input type="text" name="ssid_manual" style="width:100%%;padding:8px"></p>
-<p>Password:<br><input type="password" name="password" style="width:100%%;padding:8px"></p>
+<p>Password:<br><input type="password" id="pw" name="password" style="width:100%%;padding:8px"></p>
+<p><label><input type="checkbox" onchange="document.getElementById('pw').type=this.checked?'text':'password'"> Show password</label></p>
 <p><input type="submit" value="Connect" style="padding:10px 28px;font-size:16px"></p>
 </form>
 </body></html>""" % ("\n".join(rows) if rows else "<p><i>No networks found in range - type the name below.</i></p>")
