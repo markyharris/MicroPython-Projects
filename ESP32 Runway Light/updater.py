@@ -21,8 +21,7 @@ try:
 except ImportError:
     import ussl as ssl
 
-RAW_BASE = ("https://raw.githubusercontent.com/markyharris/MicroPython-Projects"
-            "/main/ESP32%20Runway%20Light/")
+RAW_BASE = "https://raw.githubusercontent.com/markyharris/runway-light/main/"
 MANIFEST_NAME = "update_manifest.json"
 SOCK_TIMEOUT = 10
 REQUEST_FILE = "update_request.txt"
