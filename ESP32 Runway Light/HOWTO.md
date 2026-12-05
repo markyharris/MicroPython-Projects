@@ -19,8 +19,8 @@
 
 1. Flash MicroPython (GENERIC ESP32 build) if the board does not have it.
 2. Upload these files to the board root: boot.py, main.py, config.py,
-   metar.py, wifimgr.py, updater.py, admin.py, version.py, and
-   lib/urequests.py (in the lib folder).
+   metar.py, wifimgr.py, updater.py, admin.py, admin_page.html,
+   version.py, ussl.py, and lib/urequests.py (in the lib folder).
 3. Reboot. If the board has no saved Wi-Fi (or cannot join it), it starts
    the "RunwayLight-Setup" access point: join it with a phone, open
    http://192.168.4.1, pick your network and enter its password. The
@@ -54,8 +54,10 @@
    (Display section) - WS2811 modules are usually GRB.
 4. Admin page: confirm the airport, wind and METAR age look right, and
    that Status shows a sane chip temperature.
-5. Press "Check for updates" once: it should report up to date. That
-   proves the self-update path can reach GitHub.
+5. Press "Check for updates" once: the light restarts, checks in a bare
+   boot, restarts again, and the admin page then reports up to date
+   (allow about 30 seconds). That proves the self-update path can reach
+   GitHub.
 6. Run it in the globe for an evening and check the admin chip
    temperature again. If the derate ever engages you will see brightness
    ease down rather than the wiring cooking.
@@ -69,3 +71,7 @@
 - Updates download from this GitHub folder and verify every file's hash
   before swapping; a failed check changes nothing. The previous files are
   kept as .bak until the new build has fetched weather once.
+- Checks and applies run in a bare boot (boot.py + updater only), because
+  GitHub's TLS handshake does not reliably fit beside the running
+  program on the classic ESP32. That is why the light restarts twice for
+  a check, and why checks are manual rather than hourly.
