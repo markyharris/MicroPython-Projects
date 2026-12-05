@@ -275,6 +275,7 @@ def serve(st):
                 except Exception:
                     pass
             time.sleep(0.1)
+        gc.collect()
 
 
 def start(st):

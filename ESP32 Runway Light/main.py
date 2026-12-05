@@ -344,7 +344,8 @@ def _housekeeping():
         print("main: applying update")
         import updater
         gc.collect()
-        ok, msg = updater.apply(feed=_feed)
+        ok, msg = updater.apply(feed=_feed,
+                                manifest=(st.update or {}).get("manifest"))
         _drop_updater()
         st.update_msg = msg
         print("main: update result:", msg)

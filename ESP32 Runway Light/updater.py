@@ -143,6 +143,7 @@ def check(feed=None):
         out["error"] = err
         return out
     out["version"] = manifest.get("version")
+    out["manifest"] = manifest
     for entry in manifest["files"]:
         if _local_sha(entry["path"]) != entry["sha"]:
             out["changed"].append(entry["path"])
@@ -158,13 +159,18 @@ def _drop_new(entries):
             pass
 
 
-def apply(feed=None):
+def apply(feed=None, manifest=None):
     """Download, verify and swap in every changed file.
-    Returns (ok, message). The caller reboots on success."""
+    Returns (ok, message). The caller reboots on success.
+    Pass the manifest check() already fetched: re-fetching it here
+    costs a second TLS handshake right after an admin page render,
+    and that handshake is the one that ran out of memory on the
+    bench (Dec 4)."""
     gc.collect()
-    manifest, err = _manifest(feed=feed)
     if manifest is None:
-        return (False, err)
+        manifest, err = _manifest(feed=feed)
+        if manifest is None:
+            return (False, err)
     changed = [e for e in manifest["files"]
                if _local_sha(e["path"]) != e["sha"]]
     if not changed:
