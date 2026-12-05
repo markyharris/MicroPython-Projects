@@ -228,13 +228,13 @@ def _handle(client, st):
         # TLS handshake has the best chance of fitting in RAM. Running
         # it here, in the admin thread, ENOMEM'd on the bench.
         st.want_update_check = True
-        st.update_msg = "Checking - refresh in a few seconds."
+        st.update_msg = "Restarting to check - refresh in about 30 seconds."
         wifimgr._send(client, "", status="303 See Other",
                       extra="Location: /\r\n")
     elif path == "/update-apply" and method == "POST":
         if st.update and st.update.get("available"):
             st.want_update = True
-            st.update_msg = "Update starting - the light restarts when done."
+            st.update_msg = "Restarting to update - refresh in about a minute."
         else:
             st.update_msg = "No update waiting - check first."
         wifimgr._send(client, "", status="303 See Other",

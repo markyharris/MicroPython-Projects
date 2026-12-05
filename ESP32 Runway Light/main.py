@@ -24,6 +24,7 @@ import gc
 import machine
 import neopixel
 import ntptime
+import os
 import time
 
 import admin
@@ -306,13 +307,57 @@ def _wifi_recover():
     print("main: Wi-Fi back, ip:", st.ip)
 
 
-def _drop_updater():
-    # updater is imported lazily, only around update work, and evicted
-    # afterwards: its resident bytecode is heap the TLS handshake needs
-    # for the weather fetch (bench finding, Dec 4, 2026).
-    import sys
-    sys.modules.pop("updater", None)
-    gc.collect()
+def _request_update_mode(mode):
+    # GitHub work happens in a bare boot (see boot.py): write the
+    # request and restart. The result comes back in a file the next
+    # boot loads with _load_update_result().
+    try:
+        with open("update_request.txt", "w") as f:
+            f.write(mode)
+    except Exception:
+        pass
+    print("main: restarting for update", mode)
+    sleep_s(1)
+    machine.reset()
+
+
+def _load_update_result():
+    try:
+        with open("update_result.txt") as f:
+            raw = f.read().strip()
+    except Exception:
+        return
+    try:
+        os.remove("update_result.txt")
+    except Exception:
+        pass
+    parts = raw.split(":", 2)
+    if len(parts) < 3:
+        return
+    mode, kind, payload = parts
+    if mode == "check":
+        if kind == "available":
+            ver, _, files = payload.partition(":")
+            st.update = {"available": True, "version": ver,
+                         "changed": [x for x in files.split(",") if x],
+                         "error": None, "manifest": None}
+        elif kind == "current":
+            st.update = {"available": False, "version": payload,
+                         "changed": [], "error": None, "manifest": None}
+        elif kind == "error":
+            st.update = {"available": False, "version": None,
+                         "changed": [], "error": payload,
+                         "manifest": None}
+    elif mode == "apply":
+        if kind == "ok":
+            st.update = {"available": False, "version": payload,
+                         "changed": [], "error": None, "manifest": None}
+            st.update_msg = "Update applied."
+        elif kind == "current":
+            st.update = {"available": False, "version": payload,
+                         "changed": [], "error": None, "manifest": None}
+        elif kind == "error":
+            st.update_msg = "Update failed: " + payload
 
 
 def _housekeeping():
@@ -333,27 +378,10 @@ def _housekeeping():
         machine.reset()
     if st.want_update_check:
         st.want_update_check = False
-        import updater
-        gc.collect()
-        st.update = updater.check(feed=_feed)
-        _drop_updater()
-        if not st.update_msg.startswith("Update"):
-            st.update_msg = ""
+        _request_update_mode("check")
     if st.want_update:
         st.want_update = False
-        print("main: applying update")
-        import updater
-        gc.collect()
-        ok, msg = updater.apply(feed=_feed,
-                                manifest=(st.update or {}).get("manifest"))
-        _drop_updater()
-        st.update_msg = msg
-        print("main: update result:", msg)
-        if ok:
-            sleep_s(1)
-            machine.reset()
-        else:
-            st.update = None
+        _request_update_mode("apply")
 
 
 def sync_time(tries=3):
@@ -420,6 +448,7 @@ def main():
     led.value(1)
 
     _start_wdt()
+    _load_update_result()
     admin.start(st)
     sync_time()
     print("main: Runway Light v" + version_mod.VERSION +
@@ -427,7 +456,6 @@ def main():
     blink_ip(st.ip)
     rainbow()
 
-    last_update_check = time.time()
     last_ntp_try = time.time()
     first_fetch_done = False
     fetch_fails = 0
@@ -459,21 +487,16 @@ def main():
                     first_fetch_done = True
                     import updater
                     updater.cleanup_backups()
-                    _drop_updater()
+                    del updater
+                    import sys
+                    sys.modules.pop("updater", None)
+                    gc.collect()
             else:
                 st.last_fetch = "failed - keeping last"
                 fetch_fails += 1
                 if fetch_fails >= 3:
                     st.category = None  # stop trusting stale data
             now = time.time()
-            if cfg["auto_update_check"] and now - last_update_check > 3600:
-                last_update_check = now
-                import updater
-                gc.collect()
-                st.update = updater.check(feed=_feed)
-                _drop_updater()
-                if not st.update_msg.startswith("Update"):
-                    st.update_msg = ""
             if now - last_ntp_try > 3600 and (not st.time_ok
                                               or now - last_ntp_try > 86400):
                 last_ntp_try = now

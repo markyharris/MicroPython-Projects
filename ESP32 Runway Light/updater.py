@@ -25,6 +25,8 @@ RAW_BASE = ("https://raw.githubusercontent.com/markyharris/MicroPython-Projects"
             "/main/ESP32%20Runway%20Light/")
 MANIFEST_NAME = "update_manifest.json"
 SOCK_TIMEOUT = 10
+REQUEST_FILE = "update_request.txt"
+RESULT_FILE = "update_result.txt"
 
 
 def _hash_header(h, size):
@@ -209,6 +211,78 @@ def apply(feed=None, manifest=None):
             pass
         os.rename(path + ".new", path)
     return (True, "updated to " + str(manifest.get("version")))
+
+
+def run_boot_mode():
+    """Run one update check or apply in a bare boot and reset.
+
+    Called from boot.py when REQUEST_FILE exists. GitHub's TLS
+    handshake is the fattest memory consumer this project has, and
+    in the running program (admin thread, page renders, weather
+    fetches) whether it fits is a coin flip - the bench proved it
+    both ways within an hour (Dec 4). In a bare boot, with only
+    wifimgr and this module loaded, it fits every time. So the
+    admin page's Check and Update buttons now just drop the request
+    file and reboot; this mode does the network work, leaves the
+    outcome in RESULT_FILE for the normal boot to display, and
+    resets. Never raises: any failure becomes an error result, and
+    the request file is deleted first so a failure cannot loop."""
+    import machine
+
+    mode = "check"
+    try:
+        with open(REQUEST_FILE) as f:
+            mode = f.read().strip() or "check"
+    except Exception:
+        pass
+    try:
+        os.remove(REQUEST_FILE)
+    except Exception:
+        pass
+
+    result = "error:unknown"
+    try:
+        import wifimgr
+        wlan = None
+        profiles = wifimgr.read_profiles()
+        if profiles:
+            seen = {}
+            for entry in wifimgr._scan():
+                try:
+                    seen[entry[0].decode("utf-8")] = entry[3]
+                except Exception:
+                    pass
+            for ssid in profiles:
+                if ssid in seen and wifimgr.do_connect(ssid,
+                                                       profiles[ssid]):
+                    wlan = wifimgr.wlan_sta
+                    break
+        if wlan is None:
+            result = "error:no Wi-Fi connection"
+        else:
+            r = check()
+            if r["error"]:
+                result = "error:" + r["error"]
+            elif mode == "apply":
+                if not r["available"]:
+                    result = "current:%s:" % r["version"]
+                else:
+                    ok, msg = apply(manifest=r["manifest"])
+                    result = ("ok:%s:" % r["version"]) if ok \
+                        else "error:" + msg
+            elif r["available"]:
+                result = "available:%s:%s" % (
+                    r["version"], ",".join(r["changed"]))
+            else:
+                result = "current:%s:" % r["version"]
+    except Exception as e:
+        result = "error:%s" % e
+    try:
+        with open(RESULT_FILE, "w") as f:
+            f.write(mode + ":" + result)
+    except Exception:
+        pass
+    machine.reset()
 
 
 def cleanup_backups():
